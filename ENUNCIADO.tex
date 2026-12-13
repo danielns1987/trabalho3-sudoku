@@ -1,0 +1,348 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta, shapes.geometric, calc}
+
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small Trabalho 3 --- Sudoku 4x4 com LTN, LBM e MaxSAT}
+\lhead{\small ICOMP/UFAM --- 2026}
+\cfoot{\thepage}
+
+\title{Fundamentos de IA \\
+\textbf{Trabalho 3 --- Raciocínio em NeSy AI:\\
+Sudoku 4$\times$4 com LTN, LBM e MaxSAT}}
+\author{Prof. Edjard Mota \\ \small ICOMP/UFAM --- \texttt{edjard@icomp.ufam.edu.br}}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\fbox{\parbox{0.9\textwidth}{\centering
+\textbf{Prazo: 3 semanas} \quad\textbullet\quad
+\textbf{Equipes de 3--6} \quad\textbullet\quad
+\textbf{Entrega via GitHub ate o dia 17 de dezembro}}}
+\end{center}
+
+\section{Motivação}
+
+O material da disciplina apresenta o \textbf{Sudoku} como exemplo de
+\emph{raciocínio} em NeSy AI (slides 7--15), mostra que um \textbf{RBM}
+é um \emph{modelo generativo} (slide 16) e que uma \textbf{LBM} estende
+um RBM com restrições lógicas (slides 18--19).
+
+Este trabalho pede que você implemente e compare \textbf{três formas
+de raciocinar} sobre a mesma base de conhecimento (as regras do Sudoku):
+
+\begin{itemize}
+  \item \textbf{LTN} --- raciocínio por \emph{diferenciação} (gradiente).
+  \item \textbf{LBM} --- raciocínio por \emph{amostragem} (simulated
+        annealing). Como LBM estende um modelo generativo, ele
+        \emph{gera} soluções amostrando de uma distribuição enviesada
+        pela lógica.
+  \item \textbf{MaxSAT repair} --- raciocínio \emph{simbólico} sobre a
+        KB: quando LTN ou LBM ficam presos, o MaxSAT identifica quais
+        pistas relaxar e re-invoca o solver.
+\end{itemize}
+
+\section{Objetivos}
+
+Ao final, o aluno deverá ser capaz de:
+
+\begin{enumerate}
+  \item Codificar as regras do Sudoku 4$\times$4 como KB proposicional
+        (R1--R5).
+  \item Traduzir a KB para o LTN (fuzzy) e treinar por gradiente.
+  \item Traduzir a mesma KB para a energia estendida de um LBM e
+        resolver por simulated annealing.
+  \item Implementar o laço MaxSAT com \textbf{três heurísticas}
+        (degree, random, greedy) e comparar.
+  \item Comparar criticamente as três abordagens.
+  \item Explicar por que o LBM é \emph{generativo}.
+\end{enumerate}
+
+\section{Descrição Formal}
+
+\subsection{Entrada}
+Tabuleiro $4 \times 4$ parcialmente preenchido,
+$T \in \{0,1,2,3,4\}^{4\times 4}$ ($0$ = vazio).
+
+\subsection{Variáveis Proposicionais}
+Para cada $(r,c,k) \in \{1..4\}^3$:
+\[
+  x_{r,c,k} \;\equiv\; \text{``a célula }(r,c)\text{ contém o número }k\text{''}
+\]
+São \textbf{64 variáveis booleanas}.
+
+\subsection{Base de Conhecimento (KB)}
+
+\paragraph{(R1) Cada célula tem exatamente um número.}
+\[
+\bigwedge_{r,c}\left[
+  \left(\bigvee_{k=1}^{4} x_{r,c,k}\right)
+  \wedge
+  \bigwedge_{k_1<k_2} \neg(x_{r,c,k_1} \wedge x_{r,c,k_2})
+\right]
+\]
+
+\paragraph{(R2) Cada número 1$\times$ por linha.}
+\[
+\bigwedge_{r,k}\left[
+  \left(\bigvee_{c=1}^{4} x_{r,c,k}\right)
+  \wedge
+  \bigwedge_{c_1<c_2} \neg(x_{r,c_1,k} \wedge x_{r,c_2,k})
+\right]
+\]
+
+\paragraph{(R3) Cada número 1$\times$ por coluna.}
+\[
+\bigwedge_{c,k}\left[
+  \left(\bigvee_{r=1}^{4} x_{r,c,k}\right)
+  \wedge
+  \bigwedge_{r_1<r_2} \neg(x_{r_1,c,k} \wedge x_{r_2,c,k})
+\right]
+\]
+
+\paragraph{(R4) Cada número 1$\times$ por bloco $2\times 2$.}
+Análogo, sobre as 4 células do bloco.
+
+\paragraph{(R5) Células pré-preenchidas.}
+Para cada $(r,c)$ com $T_{r,c}=k^\ast\neq 0$: cláusula unitária
+$x_{r,c,k^\ast}$.
+
+\medskip
+\textbf{Contagem:} R1--R4 somam exatamente \textbf{448} cláusulas.
+R5 acrescenta uma unitária por célula preenchida.
+
+\section{Parte 1 --- LTN (Raciocínio por Diferenciação)}
+
+O predicado \texttt{x} é de aridade 3 com 64 graus de verdade em
+$[0,1]^{4\times 4\times 4}$.
+
+Exemplo de tradução de R1:
+
+\begin{verbatim}
+at_least = ltn.Exists(k, x(r,c,k))
+neq      = ltn.Not(ltn.eq(k1, k2))
+both     = ltn.And(x(r,c,k1), x(r,c,k2))
+at_most  = ltn.Forall(k1, ltn.Forall(k2,
+             ltn.Implies(neq, ltn.Not(both))))
+R1       = ltn.Forall(r, ltn.Forall(c,
+             ltn.And(at_least, at_most)))
+\end{verbatim}
+
+Perda: $\mathcal{L} = 1 - \mathrm{SatAgg}(R_1,R_2,R_3,R_4)
++ \lambda \cdot \mathcal{L}_{\text{prefilled}}$.
+
+Solução: $k^\ast = \arg\max_k \sigma(x[r,c,k])$.
+
+\section{Parte 2 --- LBM (Raciocínio por Amostragem)}
+
+Cada cláusula $C_i$ vira $\phi_i(\mathbf{x}) \ge 0$:
+\[
+\phi_i(\mathbf{x}) = \prod_{\ell\in C_i}
+  \bigl(1 - \mathrm{val}_\mathbf{x}(\ell)\bigr),
+\qquad
+E_{\text{LBM}}(\mathbf{x}) = \lambda \sum_{i} \phi_i(\mathbf{x})
+\]
+
+A distribuição $p(\mathbf{x}) \propto e^{-E_{\text{LBM}}(\mathbf{x})}$
+concentra massa em configurações que satisfazem a KB.
+\textbf{Amostrar = gerar soluções.}
+
+Inferência por simulated annealing (Metropolis-Hastings).
+
+\section{Parte 3 --- MaxSAT (Raciocínio sobre a KB)}
+
+\subsection{Motivação}
+
+O MaxSAT é a versão de otimização do SAT: dada uma fórmula CNF,
+queremos satisfazer o maior número possível de cláusulas. As regras
+R1--R4 são \emph{hard clauses}; as pistas R5 podem ser tratadas como
+\emph{soft clauses} --- se o tabuleiro for inconsistente, algumas
+pistas precisam ser relaxadas.
+
+\subsection{Algoritmo}
+
+\begin{enumerate}
+  \item Resolve-se o tabuleiro com LTN ou LBM.
+  \item Se houver violações, identificam-se as cláusulas violadas.
+  \item Uma heurística escolhe quais células (pistas) resetar.
+  \item O tabuleiro relaxado é resolvido novamente.
+  \item Repete até convergir ou atingir \texttt{max\_iter}.
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=1.0cm,
+  box/.style={rectangle, draw, rounded corners, minimum width=4.2cm,
+              minimum height=0.75cm, align=center, font=\small,
+              fill=gray!8},
+  decision/.style={diamond, draw, aspect=2, inner sep=1pt,
+                   minimum width=2cm, font=\small, align=center,
+                   fill=orange!15},
+  terminal/.style={rectangle, draw, rounded corners, minimum width=3cm,
+                   minimum height=0.7cm, fill=blue!15, align=center,
+                   font=\small},
+  arrow/.style={-{Latex[length=2mm]}, thick},
+]
+  \node[terminal] (start) {Tabuleiro parcial $T$};
+  \node[box, below=of start] (solver) {Solver (LTN ou LBM)};
+  \node[box, below=of solver] (sol) {Solução proposta $s$};
+  \node[box, below=of sol] (viol) {Conta violações $v$ contra a KB};
+  \node[decision, below=of viol] (check) {$v = 0$?};
+  \node[terminal, right=2.5cm of check] (end) {FIM (solução válida)};
+  \node[box, below=of check] (ident) {Identifica células em cláusulas violadas};
+  \node[box, below=of ident] (heur) {Heurística escolhe células a resetar};
+  \node[box, below=of heur] (reset) {Reseta $T'[r][c] := 0$};
+
+  \draw[arrow] (start) -- (solver);
+  \draw[arrow] (solver) -- (sol);
+  \draw[arrow] (sol) -- (viol);
+  \draw[arrow] (viol) -- (check);
+  \draw[arrow] (check) -- node[above] {Sim} (end);
+  \draw[arrow] (check) -- node[right] {Não} (ident);
+  \draw[arrow] (ident) -- (heur);
+  \draw[arrow] (heur) -- (reset);
+  \draw[arrow] (reset.east) -- ++(3.6,0) |- (solver.east);
+\end{tikzpicture}
+\caption{Laço de reparo MaxSAT. O solver é invocado repetidamente; a cada
+iteração, se a solução proposta viola a KB, as células envolvidas em
+cláusulas violadas são resetadas e o processo recomeça.}
+\label{fig:maxsat-loop}
+\end{figure}
+
+\subsection{Três heurísticas obrigatórias}
+
+\begin{itemize}
+  \item \textbf{degree}: reseta a célula em mais cláusulas violadas
+        (inspirada em Morris, 1993 e Dechter, 2003).
+  \item \textbf{random}: escolhe célula aleatória entre as violadas
+        (baseline, análoga a Selman et al., 1994).
+  \item \textbf{greedy}: para cada célula candidata, testa resetar e
+        conta violações restantes; escolhe a que mais reduz
+        (análoga a Cai \& Lei, 2020).
+\end{itemize}
+
+\subsection{Rastro de resolução}
+
+O aluno deve mostrar \textbf{pelo menos 3 casos completos} de execução
+no ANALISE.md, com: tabuleiro inicial, trace do LTN ou LBM, trace do
+MaxSAT (violações + células resetadas por iteração), solução final.
+
+\section{Protocolo Experimental}
+
+Três dificuldades, \textbf{10 instâncias cada}. Métricas:
+taxa de solução, tempo médio, iterações até convergir, violações
+residuais, número de reparos.
+
+\subsection{Comparação direta LTN $\times$ LBM}
+
+Para cada tabuleiro do benchmark, os dois métodos (LTN e LBM) devem ser
+executados \textbf{com a mesma semente aleatória} e os resultados
+comparados \textbf{par a par}. O relatório deve responder:
+
+\begin{enumerate}
+  \item \textbf{Solução idêntica?} Para cada tabuleiro, LTN e LBM
+        chegaram ao \emph{mesmo} tabuleiro final? Se não, quantas
+        células diferem? Apresente uma tabela ``tabuleiro $\times$
+        células diferentes''.
+  \item \textbf{Qual convergiu primeiro?} Em média, qual método levou
+        menos tempo? Isso muda com a dificuldade (fácil/médio/difícil)?
+  \item \textbf{Estabilidade:} rodando 3 vezes com sementes diferentes,
+        as soluções do LTN variam? E as do LBM? Reporte a variância do
+        tempo e do número de violações residuais.
+  \item \textbf{Qualidade:} quando ambos resolvem, as soluções são
+        igualmente válidas? Quando um falha, o outro também falha no
+        mesmo tabuleiro? Apresente uma matriz de concordância.
+  \item \textbf{Padrão de erro:} quando LTN falha, ele tende a violar
+        quais regras (R1, R2, R3 ou R4)? E o LBM? Isso revela algo
+        sobre a natureza de cada mecanismo de raciocínio?
+\end{enumerate}
+
+\noindent
+\textbf{Nota:} as respostas a essas 5 perguntas devem aparecer
+\textbf{explicitamente} na seção 3.1 do \texttt{ANALISE.md} e no
+relatório (se for entregue). Não basta apresentar a tabela de métricas
+gerais --- a comparação \emph{par a par} é obrigatória.
+
+\section{Entregáveis}
+
+Repositório GitHub (fork do template) com:
+\begin{enumerate}
+  \item Código com todos os TODO resolvidos.
+  \item \texttt{README.md} atualizado (instruções + tabela de resultados).
+  \item \texttt{docs/ANALISE.md} preenchido ($\geq 1200$ palavras).
+  \item (Opcional, +5\%) \texttt{relatorio.pdf} $\leq 6$ páginas (SBC).
+\end{enumerate}
+
+\section{Avaliação}
+
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+Critério & Peso \\
+\midrule
+KB (R1--R5) correta & 15\% \\
+LTN funcional (R2--R4) & 20\% \\
+LBM funcional (energia + SA) & 20\% \\
+\textbf{MaxSAT funcional (3 heurísticas)} & \textbf{20\%} \\
+Experimentos + trace de resolução & 15\% \\
+Apresentação & 10\% \\
+\midrule
+Bônus para Prova Final: 9$\times$9 (+10), & \\
+estratégias de raciocínio (+10), relatório SBC (+5) & \\\bottomrule
+\end{tabular}
+\end{center}
+
+\medskip
+\textbf{Nota sobre a Prova Final:} a implementação do Sudoku
+$9\times9$ é uma \textbf{atividade bônus} que conta para a nota da
+\textbf{Prova Final} da disciplina. Alunos que a implementarem terão
+a nota da prova PF ajustada a critério do professor (por exemplo, repetir
+a nota como PF). O
+código deve ser entregue no mesmo repositório GitHub do trabalho
+principal, em uma pasta \texttt{sudoku\_9x9/} separada.
+
+\section{Cronograma (3 semanas)}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Semana & Entrega \\
+\midrule
+1 & KB (R1--R5) + LTN básico + logging \\
+2 & LBM (SA) + MaxSAT com 1 heurística \\
+3 & As 3 heurísticas + experimentos + análise \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Referências}
+
+\begin{itemize}[leftmargin=*]
+  \item Tran, S., Mota, E., \& d'Avila Garcez, A. (2026).
+        \emph{Reasoning in Neurosymbolic AI: Logical Boltzmann Machines.}
+  \item Badreddine et al. (2022). Logic Tensor Networks. \emph{AI}, 303.
+  \item Hinton (2002). Training products of experts by minimizing
+        contrastive divergence. \emph{Neural Computation}, 14(8).
+  \item Morris, P. (1993). The Breakout Method. AAAI.
+  \item Dechter, R. (2003). Constraint Processing. Morgan Kaufmann.
+  \item Selman, Kautz, \& Cohen (1994). Noise Strategies for Local Search. AAAI.
+  \item Cai, S., \& Lei, Z. (2020). Tailored Local Search for SATLike. AAAI.
+  \item Orvalho, Alenyà, \& Manyà (2026). MaxSAT-Based Feedback for Sudoku. arXiv.
+  \item LTNtorch: \url{https://github.com/logictensornetworks/ltn}
+\end{itemize}
+
+\end{document}
